@@ -150,6 +150,7 @@ local _M = {}
 local mt = { __index = _M }
 
 local slot_cache = {}
+-- master nodes, by cluster name
 local master_nodes = {}
 
 
@@ -319,9 +320,10 @@ local function try_hosts_slots(self, serv_list)
             else
                 table_insert(errors, err)
             end
-            -- cache master nodes
+            -- cache master nodes, replacing those from the previous refresh
             local nodes_res, nerr = redis_client:cluster("nodes")
             if nodes_res then
+                local masters = {}
                 local nodes_info = split(nodes_res, char(10))
                 for _, node in ipairs(nodes_info) do
                     local node_info = split(node, " ")
@@ -329,13 +331,14 @@ local function try_hosts_slots(self, serv_list)
                         local is_master = match(node_info[3], "master") ~= nil
                         if is_master then
                             local ip_port = split(split(node_info[2], "@")[1], ":")
-                            table_insert(master_nodes, {
+                            table_insert(masters, {
                                 ip = ip_port[1],
                                 port = tonumber(ip_port[2])
                             })
                         end
                     end
                 end
+                master_nodes[self.config.name] = masters
             else
                 table_insert(errors, nerr)
             end
@@ -368,7 +371,11 @@ function _M.fetch_slots(self)
 
     -- if a cached serv_list is present, start with that
     if serv_list_cached then
-        serv_list_combined = serv_list_cached.serv_list
+        -- copy it, so the config serv_list isn't appended to the cached list on every refresh
+        serv_list_combined = {}
+        for _, s in ipairs(serv_list_cached.serv_list) do
+            table_insert(serv_list_combined, s)
+        end
 
         -- then append the serv_list from config, in the event that the entire
         -- cached serv_list no longer points to anything usable
@@ -731,7 +738,7 @@ end
 
 local function _do_cmd_master(self, cmd, key, ...)
     local errors = {}
-    for _, master in ipairs(master_nodes) do
+    for _, master in ipairs(master_nodes[self.config.name] or {}) do
         local redis_client = redis:new()
         redis_client:set_timeouts(self.config.connect_timeout or DEFAULT_CONNECTION_TIMEOUT,
                                   self.config.send_timeout or DEFAULT_SEND_TIMEOUT,
